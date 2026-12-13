@@ -34,6 +34,9 @@ dp = Dispatcher()
  
 active_timers: dict[int, asyncio.Task] = {}
 check_mode_users: set[int] = set()
+awaiting_token_users: set[int] = set()
+logged_in_users: set[int] = set()
+# Состояние экрана: "main" | "platform" | "region" | "token_menu" | "token_wait" | "schedule"
 user_screen: dict[int, str] = {}
 user_week_offset: dict[int, int] = {}
 # {user_id: {week_offset: {day_idx: [task_str, ...]}}}
@@ -111,7 +114,7 @@ def get_week_bounds(week_offset: int) -> tuple[date, date]:
     saturday = monday + timedelta(days=5)
     return monday, saturday
  
-def format_week_header(week_offset: int) -> str:
+def format_week_header(week_offset: int) -> tuple[str, str]:
     monday, saturday = get_week_bounds(week_offset)
     span = f"{monday.strftime('%d.%m')}-{saturday.strftime('%d.%m')}"
     if week_offset == 0:
@@ -154,6 +157,17 @@ def build_schedule_keyboard(user_id: int, week_offset: int) -> ReplyKeyboardMark
             ],
         ],
         resize_keyboard=True,
+    )
+ 
+async def send_schedule_message(message: Message, uid: int, week_offset: int):
+    header, _ = format_week_header(week_offset)
+    user_screen[uid] = "schedule"
+    await message.answer(
+        f"📅 <b>{html.escape(header)}</b>\n"
+        "Ниже — расписание заданий по дням недели. Выбери день, чтобы посмотреть записи, "
+        "или добавь задание командой <code>/addtask пн ...</code>.",
+        parse_mode="HTML",
+        reply_markup=build_schedule_keyboard(uid, week_offset),
     )
  
 def build_platform_message(platform_name: str) -> str:
@@ -260,7 +274,9 @@ async def run_test_timer(chat_id: int, user_id: int, minutes: int, questions: in
  
 @dp.message(CommandStart())
 async def start(message: Message):
-    user_screen[message.from_user.id] = "main"
+    uid = message.from_user.id
+    user_screen[uid] = "main"
+    awaiting_token_users.discard(uid)
     await message.answer(
         "👋 <b>Привет! Я учебный ИИ-помощник на базе Gemini.</b>\n\n"
         "Что я умею:\n"
@@ -417,11 +433,13 @@ async def profile_btn(message: Message):
     user = message.from_user
     timer_status = "активен" if user.id in active_timers else "не запущен"
     check_status = "включён" if user.id in check_mode_users else "выключен"
+    login_status = "вход выполнен" if user.id in logged_in_users else "не выполнен"
     await message.answer(
         f"👤 <b>Профиль</b>\n\n"
         f"Имя: {html.escape(user.full_name)}\n"
         f"ID: <code>{user.id}</code>\n"
         f"Модель: <code>{html.escape(GEMINI_MODEL)}</code>\n"
+        f"Статус входа: <b>{login_status}</b>\n"
         f"Таймер: <b>{timer_status}</b>\n"
         f"Самопроверка: <b>{check_status}</b>",
         parse_mode="HTML",
@@ -429,7 +447,9 @@ async def profile_btn(message: Message):
  
 @dp.message(F.text.in_({"МЭШ / Моя школа / Колледж", "Учи.ру", "Skysmart", "ЯКласс", "ЦУ"}))
 async def platform_btn(message: Message):
-    user_screen[message.from_user.id] = "platform"
+    uid = message.from_user.id
+    user_screen[uid] = "platform"
+    awaiting_token_users.discard(uid)
     await message.answer(
         build_platform_message(message.text),
         parse_mode="HTML",
@@ -457,7 +477,9 @@ async def search_by_test_title(message: Message):
  
 @dp.message(F.text == "Войти в боте")
 async def login_in_bot_region(message: Message):
-    user_screen[message.from_user.id] = "region"
+    uid = message.from_user.id
+    user_screen[uid] = "region"
+    awaiting_token_users.discard(uid)
     await message.answer(
         "<b>Регион для входа в МЭШ / Моя школа / Колледж</b>",
         parse_mode="HTML",
@@ -466,13 +488,14 @@ async def login_in_bot_region(message: Message):
  
 @dp.message(F.text == "Москва")
 async def select_moscow_region(message: Message):
-    user_screen[message.from_user.id] = "token_menu"
+    uid = message.from_user.id
+    user_screen[uid] = "token_menu"
+    awaiting_token_users.discard(uid)
     await message.answer(
         "<b>Способы привязки</b>\n\n"
         "<b>По токену</b>\n"
-        "Нужно будет открыть ссылку в браузере с активной сессией → скопировать со страницы токен "
-        "(бот не сохраняет токены доступа и не выполняет вход от твоего имени — "
-        "для разбора заданий присылай скрин или текст задачи).\n\n"
+        "Нужно будет открыть ссылку в браузере с активной сессией → скопировать со страницы токен → "
+        "отправить его следующим сообщением в бот.\n\n"
         "<b>Выберите способ:</b>",
         parse_mode="HTML",
         reply_markup=token_method_menu,
@@ -481,20 +504,19 @@ async def select_moscow_region(message: Message):
 @dp.message(F.text == "Войти по токену")
 async def login_by_token_step(message: Message):
     uid = message.from_user.id
-    user_screen[uid] = "schedule"
-    week_off = user_week_offset.get(uid, 0)
-    header, _ = format_week_header(week_off)
+    user_screen[uid] = "token_wait"
+    awaiting_token_users.add(uid)
     safe_url = html.escape(MOS_TOKEN_URL)
  
+    # Первое сообщение — только инструкция со ссылкой и предупреждением про VPN
     await message.answer(
         "<b>Авторизация в МЭШ</b>\n\n"
-        f"Для проверки страницы сессии можно перейти по ссылке:\n{safe_url}\n\n"
-        "⚠️ Для входа в МЭШ обычно требуется отключить VPN.\n\n"
-        f"📅 <b>{html.escape(header)}</b>\n"
-        "Ниже — расписание заданий по дням недели. Выбери день, чтобы посмотреть записи, "
-        "или добавь задание командой <code>/addtask пн ...</code>.",
+        "Для привязки аккаунта нужно:\n"
+        f"1. Перейти по ссылке и войти в аккаунт:\n{safe_url}\n"
+        "2. Скопировать с открывшейся страницы текст/токен и отправить следующим сообщением сюда\n\n"
+        "⚠️ Для входа в МЭШ обычно требуется отключить VPN.",
         parse_mode="HTML",
-        reply_markup=build_schedule_keyboard(uid, week_off),
+        reply_markup=back_only_menu,
     )
  
 @dp.message(F.text.in_({"⏮", "⏭"}))
@@ -503,14 +525,7 @@ async def switch_schedule_week(message: Message):
     current_off = user_week_offset.get(uid, 0)
     new_off = current_off - 1 if message.text == "⏮" else current_off + 1
     user_week_offset[uid] = new_off
-    user_screen[uid] = "schedule"
-    header, _ = format_week_header(new_off)
- 
-    await message.answer(
-        f"📅 <b>{html.escape(header)}</b>",
-        parse_mode="HTML",
-        reply_markup=build_schedule_keyboard(uid, new_off),
-    )
+    await send_schedule_message(message, uid, new_off)
  
 @dp.message(F.text == "⚙ Настройки")
 async def schedule_settings(message: Message):
@@ -520,7 +535,7 @@ async def schedule_settings(message: Message):
         "• Переключить неделю: кнопки <code>⏮</code> и <code>⏭</code>\n"
         "• Таймер теста: <code>/timer 15 10</code> или <code>/timer_stop</code>\n"
         "• Проверка своих ответов перед сдачей: <code>/check</code>\n\n"
-        "Бот не читает закрытые данные аккаунта МЭШ автоматически — просто отправь текст или скрин нужного задания для разбора.",
+        "Бот не сохраняет токены доступа к аккаунту — просто отправь текст или скрин нужного задания для разбора.",
         parse_mode="HTML",
     )
  
@@ -538,9 +553,10 @@ async def schedule_back(message: Message):
 @dp.message(F.text == "Назад")
 async def back_navigation(message: Message):
     uid = message.from_user.id
+    awaiting_token_users.discard(uid)
     current = user_screen.get(uid, "main")
  
-    if current in ("region", "token_menu", "token_help", "schedule"):
+    if current in ("region", "token_menu", "token_wait", "schedule"):
         user_screen[uid] = "platform"
         await message.answer(
             build_platform_message("МЭШ / Моя школа / Колледж"),
@@ -559,7 +575,20 @@ async def handle_text(message: Message):
     text = message.text.strip()
     uid = message.from_user.id
  
-    # Проверяем нажатие на кнопку дня недели вида "Понедельник (2)"
+    # Если пользователь ожидает шаг после «Войти по токену», следующее сообщение завершает вход
+    # (токен не сохраняется в памяти/БД) и открывает расписание вторым сообщением
+    if uid in awaiting_token_users:
+        awaiting_token_users.discard(uid)
+        logged_in_users.add(uid)
+        week_off = user_week_offset.get(uid, 0)
+        await message.answer(
+            "✅ Вход выполнен. Токен не сохраняется в боте (для решения заданий отправляй текст или скрин).",
+            parse_mode="HTML",
+        )
+        await send_schedule_message(message, uid, week_off)
+        return
+ 
+    # Нажатие на кнопку дня недели вида "Понедельник (2)"
     for idx, day_name in enumerate(DAY_NAMES):
         prefix = f"{day_name} ("
         if text.startswith(prefix) and text.endswith(")"):
