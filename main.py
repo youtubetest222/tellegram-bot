@@ -36,10 +36,8 @@ active_timers: dict[int, asyncio.Task] = {}
 check_mode_users: set[int] = set()
 awaiting_token_users: set[int] = set()
 logged_in_users: set[int] = set()
-# Состояние экрана: "main" | "platform" | "region" | "token_menu" | "token_wait" | "schedule"
 user_screen: dict[int, str] = {}
 user_week_offset: dict[int, int] = {}
-# {user_id: {week_offset: {day_idx: [task_str, ...]}}}
 user_schedule: dict[int, dict[int, dict[int, list[str]]]] = {}
  
 menu = ReplyKeyboardMarkup(
@@ -107,6 +105,19 @@ CHECK_INSTRUCTION = (
     "2) Объясни правильную логику и вычисления по шагам. "
     "3) Дай финальный проверенный ответ."
 )
+ 
+def build_auth_prompt_text() -> str:
+    safe_url = html.escape(MOS_TOKEN_URL, quote=True)
+    return (
+        "<b>Авторизация в МЭШ</b>\n\n"
+        "Для привязки аккаунта нужно:\n"
+        f'1. Перейти по <a href="{safe_url}">ссылке</a> и войти\n'
+        "2. Скопировать с открывшейся страницы весь текст и отправить сюда "
+        "(там будет токен начинающийся с <code>eyJhbGciOiJSUzI1NiJ9.</code>)\n\n"
+        "⚠️ Для входа в МЭШ необходимо выключить VPN\n\n"
+        "<i>Примечание: бот не сохраняет токены доступа к аккаунту и не проходит тесты автоматически. "
+        "Для решения заданий присылай текст или скрин.</i>"
+    )
  
 def get_week_bounds(week_offset: int) -> tuple[date, date]:
     today = date.today()
@@ -494,8 +505,8 @@ async def select_moscow_region(message: Message):
     await message.answer(
         "<b>Способы привязки</b>\n\n"
         "<b>По токену</b>\n"
-        "Нужно будет открыть ссылку в браузере с активной сессией → скопировать со страницы токен → "
-        "отправить его следующим сообщением в бот.\n\n"
+        "Нужно будет открыть ссылку в браузере с активной сессией → скопировать со страницы текст/токен → "
+        "отправить следующим сообщением в бот.\n\n"
         "<b>Выберите способ:</b>",
         parse_mode="HTML",
         reply_markup=token_method_menu,
@@ -506,15 +517,9 @@ async def login_by_token_step(message: Message):
     uid = message.from_user.id
     user_screen[uid] = "token_wait"
     awaiting_token_users.add(uid)
-    safe_url = html.escape(MOS_TOKEN_URL)
  
-    # Первое сообщение — только инструкция со ссылкой и предупреждением про VPN
     await message.answer(
-        "<b>Авторизация в МЭШ</b>\n\n"
-        "Для привязки аккаунта нужно:\n"
-        f"1. Перейти по ссылке и войти в аккаунт:\n{safe_url}\n"
-        "2. Скопировать с открывшейся страницы текст/токен и отправить следующим сообщением сюда\n\n"
-        "⚠️ Для входа в МЭШ обычно требуется отключить VPN.",
+        build_auth_prompt_text(),
         parse_mode="HTML",
         reply_markup=back_only_menu,
     )
@@ -575,8 +580,6 @@ async def handle_text(message: Message):
     text = message.text.strip()
     uid = message.from_user.id
  
-    # Если пользователь ожидает шаг после «Войти по токену», следующее сообщение завершает вход
-    # (токен не сохраняется в памяти/БД) и открывает расписание вторым сообщением
     if uid in awaiting_token_users:
         awaiting_token_users.discard(uid)
         logged_in_users.add(uid)
@@ -588,7 +591,6 @@ async def handle_text(message: Message):
         await send_schedule_message(message, uid, week_off)
         return
  
-    # Нажатие на кнопку дня недели вида "Понедельник (2)"
     for idx, day_name in enumerate(DAY_NAMES):
         prefix = f"{day_name} ("
         if text.startswith(prefix) and text.endswith(")"):
