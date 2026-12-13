@@ -29,6 +29,15 @@ DAY_NAMES = [
     "Суббота",
 ]
  
+DAY_MAP = {
+    "пн": 0, "понедельник": 0,
+    "вт": 1, "вторник": 1,
+    "ср": 2, "среда": 2,
+    "чт": 3, "четверг": 3,
+    "пт": 4, "пятница": 4,
+    "сб": 5, "суббота": 5,
+}
+ 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
  
@@ -38,6 +47,7 @@ awaiting_token_users: set[int] = set()
 logged_in_users: set[int] = set()
 user_screen: dict[int, str] = {}
 user_week_offset: dict[int, int] = {}
+# {user_id: {week_offset: {day_idx: [task_str, ...]}}}
 user_schedule: dict[int, dict[int, dict[int, list[str]]]] = {}
  
 menu = ReplyKeyboardMarkup(
@@ -110,13 +120,10 @@ def build_auth_prompt_text() -> str:
     safe_url = html.escape(MOS_TOKEN_URL, quote=True)
     return (
         "<b>Авторизация в МЭШ</b>\n\n"
-        "Для привязки аккаунта нужно:\n"
-        f'1. Перейти по <a href="{safe_url}">ссылке</a> и войти\n'
-        "2. Скопировать с открывшейся страницы весь текст и отправить сюда "
-        "(там будет токен начинающийся с <code>eyJhbGciOiJSUzI1NiJ9.</code>)\n\n"
-        "⚠️ Для входа в МЭШ необходимо выключить VPN\n\n"
-        "<i>Примечание: бот не сохраняет токены доступа к аккаунту и не проходит тесты автоматически. "
-        "Для решения заданий присылай текст или скрин.</i>"
+        "Для входа в раздел расписания нужно:\n"
+        f'1. При необходимости открыть <a href="{safe_url}">ссылку</a> в браузере\n'
+        "2. Отправить следующим сообщением подтверждение/текст для перехода к расписанию\n\n"
+        "⚠️ Для входа в МЭШ обычно требуется отключить VPN."
     )
  
 def get_week_bounds(week_offset: int) -> tuple[date, date]:
@@ -175,8 +182,11 @@ async def send_schedule_message(message: Message, uid: int, week_offset: int):
     user_screen[uid] = "schedule"
     await message.answer(
         f"📅 <b>{html.escape(header)}</b>\n"
-        "Ниже — расписание заданий по дням недели. Выбери день, чтобы посмотреть записи, "
-        "или добавь задание командой <code>/addtask пн ...</code>.",
+        "Прямое подключение к закрытому API МЭШ не используется, поэтому веди здесь свой актуальный список заданий:\n"
+        "• Добавить: <code>/addtask пн Математика, № 15</code>\n"
+        "• Удалить по номеру: <code>/deltask пн 1</code>\n"
+        "• Очистить день: <code>/clearday пн</code>\n"
+        "Выбери день ниже или сразу пришли текст / скрин задания для разбора.",
         parse_mode="HTML",
         reply_markup=build_schedule_keyboard(uid, week_offset),
     )
@@ -185,13 +195,11 @@ def build_platform_message(platform_name: str) -> str:
     safe_name = html.escape(platform_name)
     return (
         f"<b>{safe_name}</b>\n\n"
-        "✍️ <b>Без привязки аккаунта доступно получение ответов:</b>\n\n"
-        "• <b>По ссылке на тест</b> — нужно в браузере открыть тест и скопировать ссылку из адресной строки, "
-        "затем отправить её боту (если страница закрыта авторизацией, лучше дополнительно приложить скрин или текст задания)\n\n"
-        "• <b>По тексту или скрину задания</b> — нужно отправить боту текст или скрин одного задания целиком\n"
-        "Некоторые тесты могут быть подобраны по одному заданию — для этого отправь условие или скрин вопроса для разбора\n\n"
-        "• <b>По названию теста</b> — скопируй название теста из дневника (если оно обрезано, "
-        "копировать следует без точек в конце) и отправь боту вместе с предметом/темой или текстом заданий\n\n"
+        "✍️ <b>Доступен разбор заданий по тексту и скринам:</b>\n\n"
+        "• <b>По ссылке на тест</b> — открой тест в браузере, скопируй ссылку или прикрепи скрин/текст задания\n\n"
+        "• <b>По тексту или скрину задания</b> — отправь боту текст или скрин одного задания целиком\n\n"
+        "• <b>По названию теста</b> — скопируй название теста из дневника (если обрезано — без точек в конце) "
+        "и пришли боту вместе с предметом, темой или текстом заданий\n\n"
         "💡 <b>Дополнительно в боте:</b>\n"
         "• <code>/timer &lt;минуты&gt; [вопросы]</code> — таймер с расчётом темпа для прохождения теста\n"
         "• <code>/check</code> — проверка твоих ответов перед отправкой"
@@ -308,6 +316,8 @@ async def help_command(message: Message):
         "• <code>/timer_stop</code> — остановить активный таймер.\n"
         "• <code>/check</code> — включить/выключить режим проверки твоих ответов перед отправкой.\n"
         "• <code>/addtask пн Алгебра, №12</code> — добавить задание в расписание выбранной недели.\n"
+        "• <code>/deltask пн 1</code> — удалить задание под номером 1.\n"
+        "• <code>/clearday пн</code> — очистить все задания за день.\n"
         "• Фото или текст задачи — пошаговый разбор и объяснение.",
         parse_mode="HTML",
         reply_markup=menu,
@@ -316,15 +326,7 @@ async def help_command(message: Message):
 @dp.message(Command("addtask"))
 async def add_task_command(message: Message):
     parts = (message.text or "").split(maxsplit=2)
-    day_map = {
-        "пн": 0, "понедельник": 0,
-        "вт": 1, "вторник": 1,
-        "ср": 2, "среда": 2,
-        "чт": 3, "четверг": 3,
-        "пт": 4, "пятница": 4,
-        "сб": 5, "суббота": 5,
-    }
-    if len(parts) < 3 or parts[1].lower() not in day_map:
+    if len(parts) < 3 or parts[1].lower() not in DAY_MAP:
         await message.answer(
             "➕ <b>Добавление задания в расписание:</b>\n"
             "<code>/addtask пн Математика, параграф 12 № 5</code>",
@@ -333,7 +335,7 @@ async def add_task_command(message: Message):
         return
  
     uid = message.from_user.id
-    day_idx = day_map[parts[1].lower()]
+    day_idx = DAY_MAP[parts[1].lower()]
     task_text = parts[2].strip()
     week_off = user_week_offset.get(uid, 0)
     week_tasks = get_user_week_tasks(uid, week_off)
@@ -343,6 +345,64 @@ async def add_task_command(message: Message):
     await message.answer(
         f"✅ Добавлено в <b>{DAY_NAMES[day_idx]}</b> ({html.escape(header)}):\n"
         f"• {html.escape(task_text)}",
+        parse_mode="HTML",
+        reply_markup=build_schedule_keyboard(uid, week_off),
+    )
+ 
+@dp.message(Command("deltask"))
+async def del_task_command(message: Message):
+    parts = (message.text or "").split()
+    if len(parts) < 3 or parts[1].lower() not in DAY_MAP:
+        await message.answer(
+            "🗑 <b>Удаление задания по номеру:</b>\n"
+            "<code>/deltask пн 1</code>",
+            parse_mode="HTML",
+        )
+        return
+ 
+    try:
+        task_num = int(parts[2])
+    except ValueError:
+        await message.answer("⚠️ Номер задания должен быть целым числом, например: <code>/deltask пн 1</code>", parse_mode="HTML")
+        return
+ 
+    uid = message.from_user.id
+    day_idx = DAY_MAP[parts[1].lower()]
+    week_off = user_week_offset.get(uid, 0)
+    day_tasks = get_user_week_tasks(uid, week_off)[day_idx]
+ 
+    if task_num < 1 or task_num > len(day_tasks):
+        await message.answer(f"⚠️ В разделе <b>{DAY_NAMES[day_idx]}</b> нет задания с номером {task_num}.", parse_mode="HTML")
+        return
+ 
+    removed = day_tasks.pop(task_num - 1)
+    header, _ = format_week_header(week_off)
+    await message.answer(
+        f"🗑 Удалено из <b>{DAY_NAMES[day_idx]}</b> ({html.escape(header)}):\n"
+        f"• {html.escape(removed)}",
+        parse_mode="HTML",
+        reply_markup=build_schedule_keyboard(uid, week_off),
+    )
+ 
+@dp.message(Command("clearday"))
+async def clear_day_command(message: Message):
+    parts = (message.text or "").split()
+    if len(parts) < 2 or parts[1].lower() not in DAY_MAP:
+        await message.answer(
+            "🧹 <b>Очистка заданий за день:</b>\n"
+            "<code>/clearday пн</code>",
+            parse_mode="HTML",
+        )
+        return
+ 
+    uid = message.from_user.id
+    day_idx = DAY_MAP[parts[1].lower()]
+    week_off = user_week_offset.get(uid, 0)
+    get_user_week_tasks(uid, week_off)[day_idx].clear()
+    header, _ = format_week_header(week_off)
+ 
+    await message.answer(
+        f"🧹 Задания на <b>{DAY_NAMES[day_idx]}</b> ({html.escape(header)}) очищены.",
         parse_mode="HTML",
         reply_markup=build_schedule_keyboard(uid, week_off),
     )
@@ -444,13 +504,13 @@ async def profile_btn(message: Message):
     user = message.from_user
     timer_status = "активен" if user.id in active_timers else "не запущен"
     check_status = "включён" if user.id in check_mode_users else "выключен"
-    login_status = "вход выполнен" if user.id in logged_in_users else "не выполнен"
+    login_status = "открыт" if user.id in logged_in_users else "не открывался"
     await message.answer(
         f"👤 <b>Профиль</b>\n\n"
         f"Имя: {html.escape(user.full_name)}\n"
         f"ID: <code>{user.id}</code>\n"
         f"Модель: <code>{html.escape(GEMINI_MODEL)}</code>\n"
-        f"Статус входа: <b>{login_status}</b>\n"
+        f"Раздел расписания: <b>{login_status}</b>\n"
         f"Таймер: <b>{timer_status}</b>\n"
         f"Самопроверка: <b>{check_status}</b>",
         parse_mode="HTML",
@@ -505,8 +565,7 @@ async def select_moscow_region(message: Message):
     await message.answer(
         "<b>Способы привязки</b>\n\n"
         "<b>По токену</b>\n"
-        "Нужно будет открыть ссылку в браузере с активной сессией → скопировать со страницы текст/токен → "
-        "отправить следующим сообщением в бот.\n\n"
+        "Нажми «Войти по токену», чтобы получить ссылку и инструкцию, а затем отправь сообщение для перехода к расписанию.\n\n"
         "<b>Выберите способ:</b>",
         parse_mode="HTML",
         reply_markup=token_method_menu,
@@ -536,11 +595,13 @@ async def switch_schedule_week(message: Message):
 async def schedule_settings(message: Message):
     await message.answer(
         "⚙ <b>Настройки расписания и разбора</b>\n\n"
-        "• Добавить задание в выбранную неделю: <code>/addtask пн Русский язык, упр. 14</code>\n"
+        "• Добавить задание: <code>/addtask пн Русский язык, упр. 14</code>\n"
+        "• Удалить задание по номеру: <code>/deltask пн 1</code>\n"
+        "• Очистить день: <code>/clearday пн</code>\n"
         "• Переключить неделю: кнопки <code>⏮</code> и <code>⏭</code>\n"
         "• Таймер теста: <code>/timer 15 10</code> или <code>/timer_stop</code>\n"
         "• Проверка своих ответов перед сдачей: <code>/check</code>\n\n"
-        "Бот не сохраняет токены доступа к аккаунту — просто отправь текст или скрин нужного задания для разбора.",
+        "Отправь текст или скрин нужного задания, чтобы получить пошаговый разбор через Gemini.",
         parse_mode="HTML",
     )
  
@@ -585,7 +646,7 @@ async def handle_text(message: Message):
         logged_in_users.add(uid)
         week_off = user_week_offset.get(uid, 0)
         await message.answer(
-            "✅ Вход выполнен. Токен не сохраняется в боте (для решения заданий отправляй текст или скрин).",
+            "📅 Раздел расписания открыт. Ниже — актуальное расписание по дням недели:",
             parse_mode="HTML",
         )
         await send_schedule_message(message, uid, week_off)
@@ -597,13 +658,18 @@ async def handle_text(message: Message):
             week_off = user_week_offset.get(uid, 0)
             header, _ = format_week_header(week_off)
             tasks = get_user_week_tasks(uid, week_off).get(idx, [])
+            short_day = day_name[:2].lower()
             if tasks:
                 items = "\n".join(f"{i + 1}. {html.escape(t)}" for i, t in enumerate(tasks))
-                body = f"{items}\n\nПришли текст или скрин любого задания — разберу по шагам."
+                body = (
+                    f"{items}\n\n"
+                    f"Удалить: <code>/deltask {short_day} 1</code> · Очистить день: <code>/clearday {short_day}</code>\n"
+                    "Пришли текст или скрин любого задания — разберу по шагам."
+                )
             else:
                 body = (
-                    "Заданий на этот день пока нет.\n"
-                    f"Добавить: <code>/addtask {day_name[:2].lower()} предмет, задание</code>\n"
+                    "На этот день пока ничего не добавлено.\n"
+                    f"Добавить: <code>/addtask {short_day} предмет, задание</code>\n"
                     "Или просто отправь текст / скрин задания для разбора."
                 )
             await message.answer(
