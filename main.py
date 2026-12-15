@@ -42,7 +42,7 @@ async def webhook(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Invalid JSON payload")
  
     update = Update.model_validate(data, context={"bot": bot})
-    await dp.feed_update(bot, update, bot=bot)
+    await dp.feed_update(bot, update)
     return web.Response(text="OK")
  
 async def startup(app: web.Application) -> None:
